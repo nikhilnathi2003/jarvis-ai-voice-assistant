@@ -1,0 +1,8 @@
+﻿.env
+__pycache__/
+*.pyc
+*.log
+*.zip
+grok api.txt
+.venv/
+venv/

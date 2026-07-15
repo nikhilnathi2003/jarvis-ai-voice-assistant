@@ -1,0 +1,304 @@
+<!--
+  MAHORAGA — voice-activated wheel UI.
+
+  Click "Activate" once (grants mic), then say:  "Mahoraga, <your question>"
+  The browser hears the wake word, sends your question to the server (/ask),
+  the brain answers (searching the web when needed), and the browser speaks it.
+
+  Works on this laptop (localhost is a secure context). Using it from your phone
+  needs https, which is a later step.
+-->
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap');
+  :root {
+    --void:#06070c; --void-2:#0c1018;
+    --gold:#c8993f; --cyan:#57e0ff; --ember:#ff7a33; --hot:#eaf7ff;
+    --accent:var(--gold); --glow:rgba(200,153,63,.40); --spin:1;
+  }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; }
+  body {
+    background:radial-gradient(120% 120% at 50% 42%, var(--void-2) 0%, var(--void) 60%);
+    color:var(--hot); font-family:'Space Grotesk',system-ui,sans-serif;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:1.6rem; overflow:hidden; -webkit-tap-highlight-color:transparent;
+  }
+  body::after { content:""; position:fixed; inset:0; pointer-events:none;
+    background:radial-gradient(90% 90% at 50% 50%, transparent 55%, rgba(0,0,0,.55) 100%); }
+  .stage { position:relative; width:min(76vmin,440px); height:min(76vmin,440px); display:grid; place-items:center; }
+  .wheel { width:100%; height:100%; color:var(--accent);
+    filter:drop-shadow(0 0 16px var(--glow)); transition:filter .6s ease, color .6s ease; }
+  #spin { transform-origin:250px 250px; animation:spin calc(34s / var(--spin)) linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .rim,.spoke,.arm,.tick { stroke:var(--accent); transition:stroke .6s ease; }
+  .orb-grp { transform-box:fill-box; transform-origin:center; }
+  body[data-state="listening"] .orb-grp, body[data-state="speaking"] .orb-grp { animation:breathe 1.3s ease-in-out infinite; }
+  @keyframes breathe { 0%,100%{transform:scale(.86);} 50%{transform:scale(1.08);} }
+  .core { fill:var(--accent); transition:fill .6s ease; transform-origin:250px 250px; animation:pulse 3.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{opacity:.55;transform:scale(.9);} 50%{opacity:1;transform:scale(1.05);} }
+  .readout { text-align:center; min-height:4.6rem; }
+  .state { font-family:'IBM Plex Mono',monospace; letter-spacing:.42em; font-size:.8rem;
+    text-transform:uppercase; color:var(--accent); transition:color .6s ease; padding-left:.42em; }
+  .reply { margin-top:.85rem; font-size:1.12rem; line-height:1.5; max-width:36ch; color:#d7e2f2; min-height:2.4rem; }
+  .reply .caret { display:inline-block; width:.6ch; background:var(--accent); margin-left:1px; animation:blink .9s steps(1) infinite; }
+  @keyframes blink { 50%{opacity:0;} }
+  .heard { margin-top:.7rem; font-family:'IBM Plex Mono',monospace; font-size:.72rem; letter-spacing:.04em; color:#5c6680; min-height:1rem; }
+  .heard b { color:#9fb0c8; font-weight:500; }
+  .controls { position:fixed; bottom:1.2rem; left:50%; transform:translateX(-50%);
+    display:flex; gap:.5rem; flex-wrap:wrap; justify-content:center; font-family:'IBM Plex Mono',monospace; }
+  .controls button { background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.12);
+    color:#aab6c9; font:inherit; font-size:.72rem; letter-spacing:.1em; text-transform:uppercase;
+    padding:.5rem .85rem; border-radius:999px; cursor:pointer; transition:all .2s ease; }
+  .controls button:hover { border-color:var(--accent); color:var(--hot); }
+  .controls button:focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+  .controls .primary { border-color:var(--accent); color:var(--hot); }
+  #activate { font-size:.78rem; padding:.6rem 1.1rem; }
+  @media (prefers-reduced-motion:reduce){ #spin,.core,.orb-grp,.reply .caret{animation:none!important;} }
+</style>
+
+<div class="stage" aria-hidden="true">
+  <svg class="wheel" viewBox="0 0 500 500">
+    <defs>
+      <radialGradient id="orbGrad" cx="38%" cy="34%" r="72%">
+        <stop offset="0%" stop-color="#fff" stop-opacity=".95"/>
+        <stop offset="34%" stop-color="currentColor"/>
+        <stop offset="100%" stop-color="#000" stop-opacity=".6"/>
+      </radialGradient>
+    </defs>
+    <circle class="core" cx="250" cy="250" r="40" />
+    <g id="spin">
+      <circle class="tick" cx="250" cy="250" r="208" fill="none" stroke-width="1.5" stroke-dasharray="2 10" opacity=".5"/>
+      <g id="parts"></g>
+      <circle class="rim" cx="250" cy="250" r="20" fill="none" stroke-width="3"/>
+    </g>
+  </svg>
+</div>
+
+<div class="readout">
+  <div class="state" id="state">dormant</div>
+  <div class="reply" id="reply"></div>
+  <div class="heard" id="heard"></div>
+</div>
+
+<div class="controls">
+  <button id="activate" onclick="toggleEngine()">⏻ activate</button>
+  <button id="talk" onclick="pushToTalk()">⊙ talk</button>
+  <button onclick="setState('idle')">idle</button>
+  <button onclick="setState('listening')">listening</button>
+  <button onclick="setState('thinking')">adapting</button>
+</div>
+
+<script>
+  const SVGNS='http://www.w3.org/2000/svg';
+  const parts=document.getElementById('parts');
+  const cx=250,cy=250,hubR=22,rimR=86,armEnd=150,orbAt=170,orbR=22,ARMS=8;
+  const rim=document.createElementNS(SVGNS,'circle');
+  rim.setAttribute('class','rim'); rim.setAttribute('cx',cx); rim.setAttribute('cy',cy);
+  rim.setAttribute('r',rimR); rim.setAttribute('fill','none'); rim.setAttribute('stroke-width','5');
+  parts.appendChild(rim);
+  for(let i=0;i<ARMS;i++){
+    const a=(i/ARMS)*Math.PI*2-Math.PI/2, ux=Math.cos(a), uy=Math.sin(a);
+    const spoke=document.createElementNS(SVGNS,'line');
+    spoke.setAttribute('class','spoke');
+    spoke.setAttribute('x1',cx+ux*hubR); spoke.setAttribute('y1',cy+uy*hubR);
+    spoke.setAttribute('x2',cx+ux*rimR); spoke.setAttribute('y2',cy+uy*rimR);
+    spoke.setAttribute('stroke-width','4'); parts.appendChild(spoke);
+    const arm=document.createElementNS(SVGNS,'line');
+    arm.setAttribute('class','arm');
+    arm.setAttribute('x1',cx+ux*rimR); arm.setAttribute('y1',cy+uy*rimR);
+    arm.setAttribute('x2',cx+ux*armEnd); arm.setAttribute('y2',cy+uy*armEnd);
+    arm.setAttribute('stroke-width','6'); arm.setAttribute('stroke-linecap','round'); parts.appendChild(arm);
+    const g=document.createElementNS(SVGNS,'g'); g.setAttribute('class','orb-grp'); g.style.animationDelay=(i*0.09)+'s';
+    const ox=cx+ux*orbAt, oy=cy+uy*orbAt;
+    const orb=document.createElementNS(SVGNS,'circle');
+    orb.setAttribute('class','orb'); orb.setAttribute('cx',ox); orb.setAttribute('cy',oy);
+    orb.setAttribute('r',orbR); orb.setAttribute('fill','url(#orbGrad)');
+    const hi=document.createElementNS(SVGNS,'circle');
+    hi.setAttribute('class','orb-hi'); hi.setAttribute('fill','#fff'); hi.setAttribute('opacity','.55');
+    hi.setAttribute('cx',ox-orbR*0.3); hi.setAttribute('cy',oy-orbR*0.34); hi.setAttribute('r',orbR*0.28);
+    g.appendChild(orb); g.appendChild(hi); parts.appendChild(g);
+  }
+
+  // ---- wheel state machine ----
+  const body=document.body, stateEl=document.getElementById('state'), replyEl=document.getElementById('reply');
+  const STATES={
+    idle:{label:'dormant · say "mahoraga"',accent:'var(--gold)',glow:'rgba(200,153,63,.40)',spin:1},
+    listening:{label:'listening',accent:'var(--cyan)',glow:'rgba(87,224,255,.50)',spin:1.7},
+    thinking:{label:'adapting…',accent:'var(--ember)',glow:'rgba(255,122,51,.60)',spin:3.4},
+    speaking:{label:'responding',accent:'var(--hot)',glow:'rgba(180,230,255,.52)',spin:1.3},
+  };
+  let typeTimer=null;
+  function setState(s){
+    const c=STATES[s]||STATES.idle;
+    body.dataset.state=s;
+    body.style.setProperty('--accent',c.accent);
+    body.style.setProperty('--glow',c.glow);
+    body.style.setProperty('--spin',c.spin);
+    stateEl.textContent=c.label;
+    if(s!=='speaking'){ clearInterval(typeTimer); replyEl.innerHTML=''; }
+  }
+  function setReply(text){
+    setState('speaking'); clearInterval(typeTimer); let i=0;
+    replyEl.innerHTML='<span class="caret">&nbsp;</span>';
+    typeTimer=setInterval(()=>{ i++; replyEl.innerHTML=text.slice(0,i)+'<span class="caret">&nbsp;</span>';
+      if(i>=text.length){ clearInterval(typeTimer); setTimeout(()=>replyEl.innerHTML=text,400);} },28);
+  }
+  setState('idle');
+
+  // ---- legacy: react to the terminal path over WebSocket ----
+  (function connectLive(){
+    if(location.protocol==='file:') return;
+    try{
+      const ws=new WebSocket(`ws://${location.host}/ws`);
+      ws.onmessage=(e)=>{ const m=JSON.parse(e.data);
+        if(m.type==='state') setState(m.value); else if(m.type==='reply') setReply(m.text); };
+      ws.onclose=()=>setTimeout(connectLive,1500);
+    }catch(_){}
+  })();
+
+  // ---- voice activation: wake word "MAHORAGA" via the browser ----
+  const synth=window.speechSynthesis;
+
+  // ---- voice character: pick a deep, commanding voice & lower the pitch ----
+  const VOICE_PITCH = 0.7;    // lower = deeper / more menacing  (try 0.6-0.9)
+  const VOICE_RATE  = 0.95;   // a touch slower = more deliberate
+  const VOICE_PREFS = ['Google UK English Male','Microsoft Ryan','Microsoft Guy',
+                       'Microsoft Mark','Microsoft David','Daniel','Google US English'];
+  let chosenVoice = null;
+  function pickVoice(){
+    if(!synth) return;
+    const vs = synth.getVoices();
+    for(const name of VOICE_PREFS){ const v=vs.find(x=>x.name.includes(name)); if(v){ chosenVoice=v; return; } }
+    chosenVoice = vs.find(x=>/male/i.test(x.name)) || vs.find(x=>x.lang&&x.lang.startsWith('en')) || vs[0] || null;
+  }
+  if(synth){ pickVoice(); synth.onvoiceschanged = pickVoice; }
+  const heardEl=document.getElementById('heard');
+  let recog=null, engineOn=false, awaitingCommand=false, busy=false, followupTimer=null, lastReply='';
+
+  const WAKE_WORDS=['mahoraga','mahoragas','mahorag','mahora','majoraga','mohoraga',
+                    'mahuraga','maharaga','mahoragga','maoraga','horaga'];
+  function isWake(t){
+    const n=t.toLowerCase().replace(/[^a-z]/g,'');
+    return WAKE_WORDS.some(w=>n.includes(w));
+  }
+  function stripWake(t){
+    const m=t.match(/m\s*a\s*h?\s*o?\s*r\s*a\s*\w*/i);
+    if(m){ const i=t.toLowerCase().indexOf(m[0].toLowerCase()); return t.slice(i+m[0].length).replace(/^[\s,.:;-]+/,'').trim(); }
+    return t.trim();
+  }
+  function showHeard(text, live){
+    heardEl.innerHTML = text ? ('heard: <b>'+text.replace(/</g,'&lt;')+'</b>'+(live?' …':'')) : '';
+  }
+  // Ignore the mic picking up MAHORAGA's own spoken reply (match on shared words,
+  // since the mic + speech-to-text garbles the exact wording).
+  function looksLikeEcho(text){
+    if(!lastReply) return false;
+    const norm=s=>s.toLowerCase().replace(/[^a-z0-9 ]/g,'').split(/\s+/).filter(Boolean);
+    const hw=norm(text); if(hw.length<2) return false;
+    const rw=new Set(norm(lastReply));
+    return hw.filter(w=>rw.has(w)).length / hw.length > 0.5;
+  }
+
+  // Speak the reply sentence-by-sentence (short pieces avoid Chrome's long-text
+  // bug), and re-open the mic ONLY after the final sentence finishes.
+  function speakThenResume(text){
+    if(!synth){ setTimeout(resume, 1000); return; }
+    const chunks = (text.match(/[^.!?]+[.!?]*/g) || [text]).map(s=>s.trim()).filter(Boolean);
+    try{ synth.cancel(); }catch(e){}
+    let idx=0;
+    function speakNext(){
+      if(idx>=chunks.length){ setTimeout(resume, 700); return; }  // tail buffer, then mic on
+      const piece=chunks[idx]; idx++;
+      let advanced=false, tick=null;
+      const go=()=>{ if(advanced)return; advanced=true; if(tick)clearInterval(tick); speakNext(); };
+      try{
+        const u=new SpeechSynthesisUtterance(piece); u.rate=VOICE_RATE; u.pitch=VOICE_PITCH; if(chosenVoice) u.voice=chosenVoice;
+        u.onend=go; u.onerror=go;
+        synth.speak(u);
+      }catch(e){ go(); return; }
+      let waited=0;  // per-sentence safety net if onend never fires
+      tick=setInterval(()=>{
+        waited+=250;
+        if((!synth.speaking && !synth.pending && waited>600) || waited>16000){ go(); }
+      },250);
+    }
+    speakNext();
+  }
+
+  // After a reply: stay open ~9s for a follow-up (no wake word needed), then sleep.
+  function resume(){
+    busy=false; awaitingCommand=true;
+    setState('listening'); showHeard('listening for your reply…', true);
+    startRecog();
+    clearTimeout(followupTimer);
+    followupTimer=setTimeout(()=>{
+      if(!busy){ awaitingCommand=false; setState('idle'); showHeard(''); }
+    }, 9000);
+  }
+
+  async function handleCommand(text){
+    text=(text||'').trim();
+    if(!text){ awaitingCommand=true; return; }
+    clearTimeout(followupTimer);
+    busy=true; awaitingCommand=false; stopRecog(); setState('thinking'); showHeard('');
+    let reply="Sorry, I couldn't reach my brain.";
+    try{
+      const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+      const data=await r.json(); reply=data.reply||reply;
+    }catch(e){}
+    lastReply=reply;
+    setReply(reply);
+    speakThenResume(reply);
+  }
+
+  function onResult(e){
+    let interim='', finalText='';
+    for(let i=e.resultIndex;i<e.results.length;i++){
+      const t=e.results[i][0].transcript;
+      if(e.results[i].isFinal) finalText+=t; else interim+=t;
+    }
+    if(interim && !finalText) showHeard(interim, true);
+    if(!finalText) return;
+    if(busy) return;
+    if(looksLikeEcho(finalText)) return;   // it's hearing its own reply — ignore
+    showHeard(finalText, false);
+    if(awaitingCommand){ handleCommand(finalText); return; }
+    if(isWake(finalText)){
+      setState('listening');
+      const command=stripWake(finalText);
+      if(command.length>1) handleCommand(command); else { awaitingCommand=true; }
+    }
+  }
+
+  function startRecog(){
+    if(!engineOn||recog) return;
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    recog=new SR(); recog.continuous=true; recog.interimResults=true; recog.lang='en-US';
+    recog.onresult=onResult;
+    recog.onend=()=>{ recog=null; if(engineOn&&!busy) startRecog(); };
+    recog.onerror=(ev)=>{ if(ev.error==='not-allowed') alert('Microphone blocked — allow it in the address bar.'); };
+    try{ recog.start(); }catch(e){}
+  }
+  function stopRecog(){
+    if(recog){ try{ recog.onresult=null; recog.onend=null; recog.onerror=null; recog.abort(); }catch(e){} recog=null; }
+  }
+
+  function toggleEngine(){
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(!SR){ alert('Voice activation needs Chrome or Edge.'); return; }
+    engineOn=!engineOn;
+    const btn=document.getElementById('activate');
+    if(engineOn){ btn.textContent='● listening for "mahoraga"'; btn.classList.add('primary'); busy=false; awaitingCommand=false; setState('idle'); startRecog(); }
+    else { btn.textContent='⏻ activate'; btn.classList.remove('primary'); stopRecog(); clearTimeout(followupTimer); if(synth) synth.cancel(); showHeard(''); }
+  }
+
+  function pushToTalk(){
+    if(busy) return;
+    if(!engineOn) toggleEngine();
+    clearTimeout(followupTimer);
+    awaitingCommand=true; setState('listening'); showHeard('go ahead — speak your question', true);
+    startRecog();
+  }
+</script>

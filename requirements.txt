@@ -1,0 +1,19 @@
+# Brain + speech (Groq: Whisper STT + Llama LLM)
+groq>=0.13.0
+# Microphone capture
+sounddevice>=0.4.6
+numpy>=1.24
+# Text-to-speech (edge-tts) + playback + offline fallback
+edge-tts>=6.1.0
+pygame>=2.5
+pyttsx3>=2.90
+# Web search tool (no key needed)
+ddgs>=2.0
+requests>=2.31
+# Config
+python-dotenv>=1.0
+# Visual wheel server (optional, for the browser/app-window version)
+fastapi>=0.110
+uvicorn[standard]>=0.27
+# Always-on wake word ("Hey Jarvis"), free, no signup
+openwakeword>=0.6.0
