@@ -1,19 +1,27 @@
-# Brain + speech (Groq: Whisper STT + Llama LLM)
-groq>=0.13.0
+# Brain + speech (Groq: Whisper STT + LLM)
+groq>=1.0
 # Microphone capture
 sounddevice>=0.4.6
-numpy>=1.24
+numpy>=1.26
+# Offline wake words and "stop" (downloads a ~40 MB model on first run)
+vosk>=0.3.45
 # Text-to-speech (edge-tts) + playback + offline fallback
-edge-tts>=6.1.0
-pygame>=2.5
+edge-tts>=7.2
+pygame>=2.6
 pyttsx3>=2.90
 # Web search tool (no key needed)
-ddgs>=2.0
+ddgs>=9.0
 requests>=2.31
+# Screen reading / clicking, YouTube playback
+Pillow>=10.0
+pyautogui>=0.9.54
+yt-dlp>=2025.1.15
 # Config
 python-dotenv>=1.0
-# Visual wheel server (optional, for the browser/app-window version)
-fastapi>=0.110
-uvicorn[standard]>=0.27
-# Always-on wake word ("Hey Jarvis"), free, no signup
-openwakeword>=0.6.0
+# Visual wheel server
+fastapi>=0.115
+uvicorn[standard]>=0.30
+
+# Only for WAKE_MODE = "openwakeword" in config.py ("Hey Jarvis"). Not installed by
+# default: its tflite-runtime dependency has no Linux wheels for Python 3.12+.
+#   pip install "openwakeword>=0.6.0"
