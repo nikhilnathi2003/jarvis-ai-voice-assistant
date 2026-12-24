@@ -5,13 +5,13 @@ open_website opens sites ("open YouTube"), optionally in a specific browser.
 open_app launches desktop programs ("open Spotify", "open Notepad").
 """
 import datetime
-import subprocess
-import webbrowser
-from urllib.parse import quote_plus
+import re
+from urllib.parse import quote_plus, urlparse
 
 import requests
 
 import config
+import launcher
 
 try:
     from ddgs import DDGS
@@ -120,36 +120,34 @@ def _to_url(text: str) -> str:
     return "https://www.google.com/search?q=" + quote_plus(t)
 
 
+_SITE_LABELS = {"youtube": "YouTube", "github": "GitHub", "chatgpt": "ChatGPT",
+                "linkedin": "LinkedIn", "whatsapp": "WhatsApp", "x": "Twitter"}
+
+
 def _label(page: str) -> str:
     """A clean, speakable name for a URL (e.g. 'YouTube' not the full link)."""
-    from urllib.parse import urlparse
-    host = urlparse(page).netloc.lower().replace("www.", "")
-    name = host.split(".")[0] if host else "the page"
-    pretty = {"youtube": "YouTube", "github": "GitHub", "chatgpt": "ChatGPT",
-              "linkedin": "LinkedIn", "whatsapp": "WhatsApp", "x": "Twitter"}
-    return pretty.get(name, name.capitalize() if name else "the page")
+    for site, url in _SITES.items():
+        if page == url:
+            return _SITE_LABELS.get(site, site.title())
+    host = (urlparse(page).hostname or "").removeprefix("www.")
+    name = host.split(".")[0] or "the page"
+    return _SITE_LABELS.get(name, name.capitalize())
+
+
+def _browser_exe(browser: str = "") -> str:
+    """Program name for a browser, or "" for the system default."""
+    wanted = (browser or "").strip().lower()
+    return _BROWSERS.get(wanted) or _BROWSERS.get(config.DEFAULT_BROWSER, "")
 
 
 def open_website(site: str = "", url: str = "", query: str = "", browser: str = "") -> str:
-    """Open a website, optionally in a named browser (chrome/edge/firefox)."""
-    target = site or url or query
-    page = _to_url(target)
-    label = _label(page)
-    wanted = (browser or "").strip().lower() or config.DEFAULT_BROWSER
-    exe = _BROWSERS.get(wanted)
+    """Open a website, optionally in a named browser (chrome/edge/firefox/brave)."""
+    page = _to_url(site or url or query)
     try:
-        if exe:
-            subprocess.Popen(f'start "" {exe} "{page}"', shell=True)
-            return f"Opening {label}."
-        # no preference resolved — Windows default browser, exactly one window
-        subprocess.Popen(f'start "" "{page}"', shell=True)
-        return f"Opening {label}."
-    except Exception:
-        try:
-            webbrowser.open(page)
-            return f"Opening {label}."
-        except Exception as e:
-            return f"Couldn't open it: {e}"
+        launcher.open_url(page, _browser_exe(browser))
+        return f"Opening {_label(page)}."
+    except Exception as e:
+        return f"Couldn't open it: {e}"
 
 
 def play_youtube(query: str = "", video: str = "") -> str:
@@ -157,14 +155,13 @@ def play_youtube(query: str = "", video: str = "") -> str:
     no clicking needed, the watch page itself is the top result.
     If the user refers to what's ON THEIR SCREEN ("the first video", "this
     one"), we read the screen first to get the real title, then play that."""
-    import re as _re
     q = (query or video).strip()
     if not q:
         return "Tell me what to play."
 
     # "first video on the screen" etc. -> actually look at the screen
-    screen_ref = _re.search(
-        r"\bon (the |my )?screen\b|\b(first|top|this|that) (video|one)\b", q, _re.I)
+    screen_ref = re.search(
+        r"\bon (the |my )?screen\b|\b(first|top|this|that) (video|one)\b", q, re.I)
     if screen_ref:
         title = read_screen(
             "Look at the YouTube page. What is the title of the FIRST/topmost "
@@ -184,8 +181,7 @@ def play_youtube(query: str = "", video: str = "") -> str:
         entry = entries[0]
         vid_url = entry.get("url") or f"https://www.youtube.com/watch?v={entry.get('id','')}"
         title = entry.get("title") or q
-        exe = _BROWSERS.get(config.DEFAULT_BROWSER, "chrome")
-        subprocess.Popen(f'start "" {exe} "{vid_url}"', shell=True)
+        launcher.open_url(vid_url, _browser_exe())
         return f"Playing {title} on YouTube."
     except ImportError:
         return ("The yt-dlp package isn't installed — run: pip install yt-dlp")
@@ -194,18 +190,26 @@ def play_youtube(query: str = "", video: str = "") -> str:
 
 
 def open_app(name: str = "", app: str = "") -> str:
-    """Launch a desktop application by name (Spotify, Notepad, Chrome, etc.)."""
+    """Launch a desktop application by name (Spotify, Notepad, Chrome, etc.).
+    Only names in _APP_ALIASES / config.EXTRA_APPS work: the name comes from the
+    LLM, so it is looked up, never run."""
     label = (name or app).strip()
-    cmd = _APP_ALIASES.get(label.lower(), label)
+    apps = {**_APP_ALIASES, **{k.lower(): v for k, v in config.EXTRA_APPS.items()}}
+    target = apps.get(label.lower())
+    if not target:
+        return (f"I don't have {label or 'that app'} on my list of apps. "
+                "You can add it to the apps list in the settings.")
     try:
-        subprocess.Popen(f'start "" {cmd}', shell=True)
+        launcher.open_program(target)
         return f"Opening {label}."
     except Exception as e:
         return f"Couldn't open {label}: {e}"
 
 
 # ---------------- look at the screen (vision) ----------------
-VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"  # free, multimodal on Groq
+def _strip_thinking(text: str) -> str:
+    """Reasoning models may put their scratch work in <think> tags - drop it."""
+    return re.sub(r"<think>.*?(</think>|$)", "", text or "", flags=re.DOTALL).strip()
 
 
 def read_screen(question: str = "") -> str:
@@ -233,7 +237,7 @@ def read_screen(question: str = "") -> str:
         from groq import Groq
         client = Groq(api_key=config.GROQ_API_KEY)
         resp = client.chat.completions.create(
-            model=VISION_MODEL,
+            model=config.VISION_MODEL,
             messages=[{
                 "role": "user",
                 "content": [
@@ -243,19 +247,19 @@ def read_screen(question: str = "") -> str:
                 ],
             }],
             temperature=0.2,
-            max_tokens=300,
+            max_tokens=1500,
         )
-        return (resp.choices[0].message.content or "").strip() or \
+        return _strip_thinking(resp.choices[0].message.content) or \
             "I couldn't make out anything useful on the screen."
     except Exception as e:
         return f"Screen reading failed: {e}"
 
 
 # ---------------- click something on screen (guarded) ----------------
-# This is the one tool that MOVES YOUR MOUSE AND CLICKS. Because a voice
-# assistant can mishear, it NEVER clicks blindly: it reads the screen, decides
-# what to click, then asks _confirm_click() to get your explicit "yes" first.
-# The confirmation function is injected by the voice loop at startup.
+# This is the one tool that MOVES YOUR MOUSE AND CLICKS. With
+# config.CLICK_CONFIRM = True it asks _confirm_click() for your explicit "yes"
+# first (and refuses if there is no way to ask). With the default, False, it
+# clicks straight away. The confirmation function is injected by the voice loop.
 _confirm_click = None          # set by mahoraga_background.py
 _speak = None                  # optional: speak the confirmation prompt
 
@@ -272,7 +276,6 @@ def _vision_locate(prompt: str):
     import base64
     import io
     import json as _json
-    import re as _re
     from PIL import ImageGrab
     from groq import Groq
 
@@ -286,7 +289,7 @@ def _vision_locate(prompt: str):
 
     client = Groq(api_key=config.GROQ_API_KEY)
     resp = client.chat.completions.create(
-        model=VISION_MODEL,
+        model=config.VISION_MODEL,
         messages=[{"role": "user", "content": [
             {"type": "text", "text": prompt +
              " Respond ONLY as compact JSON: "
@@ -296,10 +299,10 @@ def _vision_locate(prompt: str):
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
         ]}],
         temperature=0.0,
-        max_tokens=120,
+        max_tokens=1500,
     )
-    raw = (resp.choices[0].message.content or "").strip()
-    m = _re.search(r"\{.*\}", raw, _re.DOTALL)
+    raw = _strip_thinking(resp.choices[0].message.content)
+    m = re.search(r"\{.*\}", raw, re.DOTALL)
     if not m:
         return None, None, None, W, H
     try:
@@ -318,12 +321,15 @@ def answer_screen_question(question: str = "") -> str:
               "option to click (for multiple choice / true-false, pick the right "
               "answer). Point to that option's clickable location.")
     label, nx, ny, W, H = _vision_locate(prompt)
-    if nx is None:
+    if nx is None or not (0 <= nx <= 1000 and 0 <= ny <= 1000):
         return "I couldn't confidently find the option to click."
 
     px, py = int(nx / 1000 * W), int(ny / 1000 * H)
     # Confirm first only if configured to (config.CLICK_CONFIRM).
-    if config.CLICK_CONFIRM and _confirm_click is not None:
+    if config.CLICK_CONFIRM:
+        if _confirm_click is None:
+            return (f"I'd click {label}, but I need a spoken yes first and can't "
+                    "ask for one in this mode, so I left it alone.")
         if _speak:
             _speak(f"I'll click {label}. Say yes to confirm, or no to cancel.")
         if not _confirm_click(label):
@@ -375,9 +381,24 @@ TOOL_SCHEMAS = [
                     "site": {"type": "string",
                              "description": "Site name or full URL, e.g. 'youtube' or 'https://youtube.com'."},
                     "browser": {"type": "string",
-                                "description": "Optional: 'chrome', 'edge', or 'firefox'. Leave empty for default."},
+                                "description": "Optional: 'chrome', 'edge', 'firefox' or 'brave'. Leave empty for default."},
                 },
                 "required": ["site"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "open_app",
+            "description": ("Open a desktop program. Use for 'open Notepad', 'open Spotify', "
+                            "'open the calculator'. Use open_website for websites."),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "App name, e.g. 'notepad'."}
+                },
+                "required": ["name"],
             },
         },
     },
@@ -423,9 +444,9 @@ TOOL_SCHEMAS = [
             "description": ("Read a multiple-choice or true/false question shown on the "
                             "user's screen, determine the correct option, and CLICK it. "
                             "Use for 'answer this question and select it', 'click the right "
-                            "option', 'solve this and click it'. Asks the user to confirm "
-                            "before clicking. Prefer read_screen if they only want the answer "
-                            "spoken, not clicked."),
+                            "option', 'solve this and click it'. Only use it when the user "
+                            "explicitly asked for a click. Prefer read_screen if they only want "
+                            "the answer spoken, not clicked."),
             "parameters": {
                 "type": "object",
                 "properties": {

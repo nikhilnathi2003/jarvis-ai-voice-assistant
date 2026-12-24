@@ -30,7 +30,7 @@ def _call_gemini(messages, tools=None):
         "model": config.GEMINI_MODEL,
         "messages": messages,
         "temperature": 0.5,
-        "max_tokens": 400,
+        "max_tokens": 1024,
     }
     if tools:
         body["tools"] = tools
@@ -55,7 +55,11 @@ def _call_gemini(messages, tools=None):
 
 def _call_groq(groq_client, messages, tools=None):
     kwargs = dict(model=config.LLM_MODEL, messages=messages,
-                  temperature=0.5, max_tokens=400)
+                  temperature=0.5, max_tokens=1024)
+    if "gpt-oss" in config.LLM_MODEL:
+        # A reasoning model: its hidden thinking counts towards max_tokens, so
+        # keep that short - this is a voice assistant, it has to be quick.
+        kwargs["extra_body"] = {"reasoning_effort": "low"}
     if tools:
         kwargs["tools"] = tools
         kwargs["tool_choice"] = "auto"

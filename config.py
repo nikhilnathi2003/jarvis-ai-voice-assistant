@@ -2,7 +2,9 @@
 import os
 from dotenv import load_dotenv
 
-load_dotenv()
+# utf-8-sig: Notepad may save .env with an invisible BOM, which would otherwise
+# become part of the first key's name.
+load_dotenv(encoding="utf-8-sig")
 
 # --- Keys ---
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
@@ -12,7 +14,7 @@ TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()  # optional
 # Groq hits its rate limits. Get one at https://aistudio.google.com (Get API key),
 # then add a line to your .env file:   GEMINI_API_KEY=your_key_here
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.5-flash-lite"
 
 # Which provider answers first. The other one is used automatically as a
 # fallback if this one fails or rate-limits. "groq" is fast and has generous
@@ -25,12 +27,15 @@ DEFAULT_BROWSER = "chrome"
 
 # Should MAHORAGA ask "yes/no" out loud before clicking something on screen?
 # False = click immediately (you keep control by submitting yourself).
+# True  = only click after a spoken "yes". That needs the always-on listener
+#         (mahoraga_background.py); the other modes then refuse to click.
 CLICK_CONFIRM = False
 
 # --- Wake word ---
-# "vosk"        -> say the WAKE_PHRASE below (offline, works today, any word,
+# "vosk"        -> say one of the WAKE_PROFILES names below (offline, any word,
 #                  occasionally mishears unusual words)
-# "openwakeword"-> the built-in "hey_jarvis" model (very reliable, fixed phrase)
+# "openwakeword"-> the built-in "hey_jarvis" model (fixed phrase; needs the
+#                  extra package: pip install openwakeword)
 WAKE_MODE = "vosk"
 # Three wake words, each with its OWN voice. All use the same free Groq brain —
 # the only difference is which voice answers. Detected offline; the "aliases"
@@ -51,11 +56,21 @@ WAKE_PROFILES = {
     },
 }
 
-# --- Models (all free on Groq) ---
+# Extra desktop apps "open <name>" may start: {"spoken name": "program or full path"}.
+# Only the built-in list in tools.py plus these can be launched.
+EXTRA_APPS = {}
+
+# --- Models (all on Groq) ---
 # FAST by default — best for a snappy voice assistant. For smarter/longer
-# answers (but slower), swap to "llama-3.3-70b-versatile".
-LLM_MODEL = "llama-3.1-8b-instant"
-STT_MODEL = "whisper-large-v3-turbo"
+# answers (but slower), set GROQ_MODEL=openai/gpt-oss-120b in .env.
+# Providers retire models; if you get "model not found" errors, pick a current one
+# from https://console.groq.com/docs/models — no code change needed.
+LLM_MODEL = os.getenv("GROQ_MODEL", "").strip() or "openai/gpt-oss-20b"
+VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "").strip() or "qwen/qwen3.8-27b"
+STT_MODEL = os.getenv("GROQ_STT_MODEL", "").strip() or "whisper-large-v3-turbo"
+
+# --- Visual wheel ---
+PORT = int(os.getenv("MAHORAGA_PORT", "").strip() or 8000)
 
 # --- Voice (edge-tts). Run `edge-tts --list-voices` to see all 300+ options. ---
 # Good deep/natural male picks:
@@ -98,7 +113,7 @@ SYSTEM_PROMPT = (
 
 
 def require_keys():
-    if not GROQ_API_KEY or GROQ_API_KEY == "your_groq_key_here":
+    if not GROQ_API_KEY or GROQ_API_KEY.startswith("your_"):
         raise SystemExit(
             "\nNo GROQ_API_KEY found.\n"
             "1. Get a free key (no card) at https://console.groq.com\n"
