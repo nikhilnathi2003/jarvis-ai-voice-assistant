@@ -23,31 +23,35 @@ async def _synthesize(text: str, path: str, voice: str):
 
 
 def _speak_edge(text: str, interrupt_check=None, voice=None) -> bool:
+    fd, path = tempfile.mkstemp(suffix=".mp3")
+    os.close(fd)
     try:
         import pygame
 
-        path = tempfile.mktemp(suffix=".mp3")
         asyncio.run(_synthesize(text, path, voice or config.TTS_VOICE))
 
         pygame.mixer.init()
-        pygame.mixer.music.load(path)
-        pygame.mixer.music.play()
-        clock = pygame.time.Clock()
-        while pygame.mixer.music.get_busy():
-            if interrupt_check is not None and interrupt_check():
-                pygame.mixer.music.stop()
-                break
-            clock.tick(15)
-        pygame.mixer.music.unload()
-        pygame.mixer.quit()
         try:
-            os.remove(path)
-        except OSError:
-            pass
+            pygame.mixer.music.load(path)
+            pygame.mixer.music.play()
+            clock = pygame.time.Clock()
+            while pygame.mixer.music.get_busy():
+                if interrupt_check is not None and interrupt_check():
+                    pygame.mixer.music.stop()
+                    break
+                clock.tick(15)
+            pygame.mixer.music.unload()
+        finally:
+            pygame.mixer.quit()
         return True
     except Exception as e:
         print(f"(edge-tts unavailable, using offline voice: {e})")
         return False
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _speak_offline(text: str):

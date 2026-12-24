@@ -1,7 +1,9 @@
 """MAHORAGA - always-on background listener (now with clear feedback).
 
-Wake phrase: "Hey Jarvis"  (the free ready-made model).
-It now BEEPS the instant it catches the wake word, and prints exactly what
+Wake words: "Mahoraga", "Dabi" or "Doffy" - each answers in its own voice (see
+WAKE_PROFILES in config.py). With config.WAKE_MODE = "openwakeword" it is the
+ready-made "Hey Jarvis" model instead.
+It BEEPS the instant it catches the wake word, and prints exactly what
 it is doing at every step, so you can SEE whether it's listening and hearing
 you. The wake words are stripped before the brain sees them, so it just
 answers as MAHORAGA instead of arguing about its name.
@@ -9,23 +11,19 @@ answers as MAHORAGA instead of arguing about its name.
 Run it (visible, to watch it):   python mahoraga_background.py
 Stop it:                         Ctrl+C
 """
-import os
-import re
-import tempfile
 import threading
 import time
-import wave
 
 import numpy as np
-import sounddevice as sd
 from groq import Groq
 
 import config
 import stt
 import tts
 from brain import Brain
+from wake import compile_profiles, match_profile, strip_wake
 
-SAMPLE_RATE = 16000
+SAMPLE_RATE = config.SAMPLE_RATE
 FRAME = 1280            # 80 ms chunks, what openWakeWord expects
 
 # Which wake-word model to listen for.
@@ -42,7 +40,7 @@ MAX_SECONDS = 12        # hard cap on a single question
 
 # Interrupting MAHORAGA mid-reply:
 # Preferred: say "STOP" — detected locally by Vosk (offline, tiny model,
-#            auto-downloads on first run). Install once:  pip install vosk
+#            auto-downloads on first run).
 # Fallback:  if Vosk isn't installed, saying the wake word again interrupts.
 # (We can't use plain loudness — the mic hears MAHORAGA's own voice from the
 # speakers and it kept cutting itself off. Both methods above are word-specific.)
@@ -67,9 +65,6 @@ def _load_vosk():
         _vosk_model = False
     return _vosk_model
 
-# strip the wake words off the front so the brain only sees the real question
-_WAKE_WORDS = re.compile(r"^\s*(hey\s+|ok\s+|okay\s+)?(jarvis|mahoraga|maharaja|maharajah|maho raga|maho|raga|dabi|doffy)[\s,.:!-]*", re.I)
-
 
 def beep(freq=880, ms=160):
     """Short tone so you know it heard the wake word (Windows)."""
@@ -78,11 +73,6 @@ def beep(freq=880, ms=160):
         winsound.Beep(freq, ms)
     except Exception:
         pass
-
-
-def strip_wake(text):
-    cleaned = _WAKE_WORDS.sub("", text).strip()
-    return cleaned or text  # if nothing's left, keep the original
 
 
 def record_question(stream):
@@ -101,12 +91,7 @@ def record_question(stream):
                 break
     if not spoke:
         return None
-    audio = np.concatenate(frames)
-    path = tempfile.mktemp(suffix=".wav")
-    with wave.open(path, "wb") as wf:
-        wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(SAMPLE_RATE)
-        wf.writeframes(audio.tobytes())
-    return path
+    return stt.write_wav(np.concatenate(frames))
 
 
 def speak_with_barge_in(reply: str, interrupt_model, voice=None) -> bool:
@@ -116,6 +101,9 @@ def speak_with_barge_in(reply: str, interrupt_model, voice=None) -> bool:
 
     interrupted = threading.Event()
     vosk_model = _load_vosk()
+    if not vosk_model and interrupt_model is None:
+        tts.speak(reply, voice=voice)   # nothing to listen with -> just talk
+        return False
 
     if vosk_model:
         from vosk import KaldiRecognizer
@@ -143,8 +131,9 @@ def speak_with_barge_in(reply: str, interrupt_model, voice=None) -> bool:
 
     monitor = None
     try:
-        monitor = sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
-                                    blocksize=FRAME, callback=_watch)
+        monitor = stt.load_sounddevice().RawInputStream(
+            samplerate=SAMPLE_RATE, channels=1, dtype="int16",
+            blocksize=FRAME, callback=_watch)
         monitor.start()
     except Exception as e:
         print(f"   (couldn't listen for interrupts this turn: {e})")
@@ -180,8 +169,9 @@ def listen_yes_no(seconds=4.0) -> bool:
             heard += " " + _json.loads(rec.PartialResult()).get("partial", "")
 
     try:
-        with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
-                               blocksize=FRAME, callback=_cb):
+        with stt.load_sounddevice().RawInputStream(
+                samplerate=SAMPLE_RATE, channels=1, dtype="int16",
+                blocksize=FRAME, callback=_cb):
             start = time.time()
             while time.time() - start < seconds:
                 if any(w in heard for w in ("yes", "yeah", "yep", "confirm", "do it")):
@@ -198,45 +188,19 @@ def listen_yes_no(seconds=4.0) -> bool:
 
 def make_wake_detector():
     """Return (detect_fn, feedback_fn, wake_name).
-    detect_fn(frame_int16_array) -> True when the wake word is heard.
-    In vosk mode it listens for config.WAKE_PHRASE; in openwakeword mode it
+    detect_fn(frame_int16_array) -> the wake word that was heard, or None.
+    In vosk mode it listens for config.WAKE_PROFILES; in openwakeword mode it
     uses the built-in 'hey_jarvis' model."""
     if config.WAKE_MODE == "vosk":
-        import difflib
         import json as _json
         model = _load_vosk()
         if not model:
-            raise SystemExit("Vosk not installed. Run: pip install vosk")
+            raise SystemExit("The offline recognizer (Vosk) could not be loaded - see the message above.")
         from vosk import KaldiRecognizer
         rec = KaldiRecognizer(model, SAMPLE_RATE)  # FULL vocabulary (no grammar)
 
-        # Precompute the collapsed target words for each wake profile.
-        compiled = {}
-        for wname, prof in config.WAKE_PROFILES.items():
-            keys = [wname] + list(prof.get("aliases", []))
-            compiled[wname] = [k.lower().replace(" ", "") for k in keys if k]
+        compiled = compile_profiles(config.WAKE_PROFILES)
         state = {"last": ""}
-
-        def _match_profile(text):
-            t = "".join(ch if ch.isalpha() or ch == " " else " " for ch in text.lower())
-            words = t.split()
-            collapsed = "".join(words)
-            if not collapsed:
-                return None
-            cands = [collapsed, "".join(words[-3:])]
-            cands += ["".join(words[i:i + 2]) for i in range(len(words))]
-            cands += words
-            cands = [c for c in cands if c]
-            for wname, keys in compiled.items():
-                # exact/substring hit first (most reliable)
-                if any(k in collapsed for k in keys):
-                    return wname
-                # then fuzzy (0.82 to keep short words from false-triggering)
-                best = max((difflib.SequenceMatcher(None, k, c).ratio()
-                            for k in keys for c in cands), default=0.0)
-                if best >= 0.82:
-                    return wname
-            return None
 
         def detect(frame):
             raw = np.asarray(frame).tobytes()
@@ -245,7 +209,7 @@ def make_wake_detector():
             else:
                 text = _json.loads(rec.PartialResult()).get("partial", "")
             state["last"] = text
-            hit = _match_profile(text)
+            hit = match_profile(text, compiled)
             if hit:
                 rec.Reset()
                 state["last"] = ""
@@ -261,8 +225,13 @@ def make_wake_detector():
         return detect, feedback, names
 
     # openwakeword mode
-    import openwakeword
-    from openwakeword.model import Model
+    try:
+        import openwakeword
+        import openwakeword.utils
+        from openwakeword.model import Model
+    except ImportError as e:
+        raise SystemExit('WAKE_MODE "openwakeword" needs an extra package: '
+                         f"pip install openwakeword  ({e})")
     openwakeword.utils.download_models()
     oww = Model(wakeword_models=[WAKE_WORD_MODEL], inference_framework="onnx")
 
@@ -272,6 +241,7 @@ def make_wake_detector():
         return WAKE_WORD_MODEL if score > WAKE_THRESHOLD else None
 
     detect.last_score = 0.0
+    detect.model = oww   # lets the wake word interrupt a reply when vosk is missing
 
     def feedback():
         if detect.last_score > NEAR_THRESHOLD:
@@ -282,6 +252,7 @@ def make_wake_detector():
 
 def main():
     config.require_keys()
+    sd = stt.load_sounddevice()
 
     detect_wake, show_feedback, wake_name = make_wake_detector()
 
@@ -339,7 +310,6 @@ def main():
                         print("   (didn't catch any speech — try again)")
                     else:
                         text = stt.transcribe(client, wav)
-                        os.remove(wav)
                         if not text:
                             print("   (couldn't transcribe that — try again)")
                         else:
@@ -349,7 +319,8 @@ def main():
                                 print(f"   Asking brain: {question}")
                             reply = brain.think(question)
                             print(f"   {who}:  {reply}\n")
-                            interrupted = speak_with_barge_in(reply, None, voice=voice)
+                            interrupted = speak_with_barge_in(
+                                reply, getattr(detect_wake, "model", None), voice=voice)
                             if interrupted:
                                 print("   (interrupted — stopped and listening)")
                 except Exception as e:
@@ -361,7 +332,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        stream.stop(); stream.close()
+        stream.stop()
+        stream.close()
 
 
 if __name__ == "__main__":

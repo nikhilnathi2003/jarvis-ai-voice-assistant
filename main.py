@@ -3,8 +3,6 @@
 Loop: press Enter -> speak -> Whisper transcribes -> Llama thinks (and searches
 the web when needed) -> edge-tts speaks the answer. Type 'q' to quit.
 """
-import os
-
 from groq import Groq
 
 import config
@@ -28,18 +26,20 @@ def main():
             print("Goodbye.")
             break
 
-        wav = stt.record_until_enter()
+        try:
+            wav = stt.record_until_enter()
+        except Exception as e:
+            print(f"(couldn't record: {e})")
+            continue
         if not wav:
             print("(heard nothing — try again)")
             continue
 
         try:
             user_text = stt.transcribe(client, wav)
-        finally:
-            try:
-                os.remove(wav)
-            except OSError:
-                pass
+        except Exception as e:
+            print(f"(couldn't transcribe that: {e})")
+            continue
 
         if not user_text:
             print("(couldn't make that out — try again)")
