@@ -2,6 +2,7 @@
   MAHORAGA — voice-activated wheel UI.
 
   Click "Activate" once (grants mic), then say:  "Mahoraga, <your question>"
+  ...or type a question, which needs no microphone and works in any browser.
   The browser hears the wake word, sends your question to the server (/ask),
   the brain answers (searching the web when needed), and the browser speaks it.
 
@@ -23,11 +24,11 @@
     background:radial-gradient(120% 120% at 50% 42%, var(--void-2) 0%, var(--void) 60%);
     color:var(--hot); font-family:'Space Grotesk',system-ui,sans-serif;
     display:flex; flex-direction:column; align-items:center; justify-content:center;
-    gap:1.6rem; overflow:hidden; -webkit-tap-highlight-color:transparent;
+    gap:1.3rem; overflow:hidden; -webkit-tap-highlight-color:transparent;
   }
   body::after { content:""; position:fixed; inset:0; pointer-events:none;
     background:radial-gradient(90% 90% at 50% 50%, transparent 55%, rgba(0,0,0,.55) 100%); }
-  .stage { position:relative; width:min(76vmin,440px); height:min(76vmin,440px); display:grid; place-items:center; }
+  .stage { position:relative; width:min(76vmin,51vh,440px); height:min(76vmin,51vh,440px); display:grid; place-items:center; }
   .wheel { width:100%; height:100%; color:var(--accent);
     filter:drop-shadow(0 0 16px var(--glow)); transition:filter .6s ease, color .6s ease; }
   #spin { transform-origin:250px 250px; animation:spin calc(34s / var(--spin)) linear infinite; }
@@ -38,7 +39,7 @@
   @keyframes breathe { 0%,100%{transform:scale(.86);} 50%{transform:scale(1.08);} }
   .core { fill:var(--accent); transition:fill .6s ease; transform-origin:250px 250px; animation:pulse 3.2s ease-in-out infinite; }
   @keyframes pulse { 0%,100%{opacity:.55;transform:scale(.9);} 50%{opacity:1;transform:scale(1.05);} }
-  .readout { text-align:center; min-height:4.6rem; }
+  .readout { text-align:center; min-height:7.4rem; }
   .state { font-family:'IBM Plex Mono',monospace; letter-spacing:.42em; font-size:.8rem;
     text-transform:uppercase; color:var(--accent); transition:color .6s ease; padding-left:.42em; }
   .reply { margin-top:.85rem; font-size:1.12rem; line-height:1.5; max-width:36ch; color:#d7e2f2; min-height:2.4rem; }
@@ -46,7 +47,15 @@
   @keyframes blink { 50%{opacity:0;} }
   .heard { margin-top:.7rem; font-family:'IBM Plex Mono',monospace; font-size:.72rem; letter-spacing:.04em; color:#5c6680; min-height:1rem; }
   .heard b { color:#9fb0c8; font-weight:500; }
-  .controls { position:fixed; bottom:1.2rem; left:50%; transform:translateX(-50%);
+  .ask { display:flex; gap:.5rem; width:min(30rem,88vw); margin-bottom:3.2rem; z-index:1; }
+  .ask input { flex:1; min-width:0; background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.14);
+    color:var(--hot); font:inherit; font-size:.95rem; padding:.6rem 1rem; border-radius:999px; }
+  .ask input::placeholder { color:#7b869e; }
+  .ask input:focus { outline:none; border-color:var(--accent); }
+  .ask button { background:rgba(255,255,255,.04); border:1px solid var(--accent); color:var(--hot);
+    font:inherit; font-size:.85rem; padding:.6rem 1.1rem; border-radius:999px; cursor:pointer; }
+  .ask button:focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+  .controls { position:fixed; bottom:1.2rem; left:50%; transform:translateX(-50%); width:max-content; max-width:96vw;
     display:flex; gap:.5rem; flex-wrap:wrap; justify-content:center; font-family:'IBM Plex Mono',monospace; }
   .controls button { background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.12);
     color:#aab6c9; font:inherit; font-size:.72rem; letter-spacing:.1em; text-transform:uppercase;
@@ -55,6 +64,7 @@
   .controls button:focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
   .controls .primary { border-color:var(--accent); color:var(--hot); }
   #activate { font-size:.78rem; padding:.6rem 1.1rem; }
+  @media (max-width:560px){ .controls{gap:.3rem;} .controls button, #activate{font-size:.64rem; letter-spacing:.04em; padding:.45rem .6rem;} }
   @media (prefers-reduced-motion:reduce){ #spin,.core,.orb-grp,.reply .caret{animation:none!important;} }
 </style>
 
@@ -81,6 +91,12 @@
   <div class="reply" id="reply"></div>
   <div class="heard" id="heard"></div>
 </div>
+
+<form class="ask" id="ask">
+  <input id="question" type="text" maxlength="2000" autocomplete="off"
+         placeholder="or type a question…" aria-label="Type a question" />
+  <button type="submit">ask</button>
+</form>
 
 <div class="controls">
   <button id="activate" onclick="toggleEngine()">⏻ activate</button>
@@ -130,20 +146,23 @@
     speaking:{label:'responding',accent:'var(--hot)',glow:'rgba(180,230,255,.52)',spin:1.3},
   };
   let typeTimer=null;
-  function setState(s){
+  function setState(s, keepReply){
     const c=STATES[s]||STATES.idle;
     body.dataset.state=s;
     body.style.setProperty('--accent',c.accent);
     body.style.setProperty('--glow',c.glow);
     body.style.setProperty('--spin',c.spin);
     stateEl.textContent=c.label;
-    if(s!=='speaking'){ clearInterval(typeTimer); replyEl.innerHTML=''; }
+    if(s!=='speaking' && !keepReply){ clearInterval(typeTimer); replyEl.textContent=''; }
   }
   function setReply(text){
     setState('speaking'); clearInterval(typeTimer); let i=0;
-    replyEl.innerHTML='<span class="caret">&nbsp;</span>';
-    typeTimer=setInterval(()=>{ i++; replyEl.innerHTML=text.slice(0,i)+'<span class="caret">&nbsp;</span>';
-      if(i>=text.length){ clearInterval(typeTimer); setTimeout(()=>replyEl.innerHTML=text,400);} },28);
+    // The reply can quote web pages, so it is only ever inserted as text, not HTML.
+    const typed=document.createTextNode(''), caret=document.createElement('span');
+    caret.className='caret'; caret.textContent='\u00a0';
+    replyEl.replaceChildren(typed, caret);
+    typeTimer=setInterval(()=>{ i++; typed.data=text.slice(0,i);
+      if(i>=text.length){ clearInterval(typeTimer); setTimeout(()=>caret.remove(),400);} },28);
   }
   setState('idle');
 
@@ -229,7 +248,9 @@
 
   // After a reply: stay open ~9s for a follow-up (no wake word needed), then sleep.
   function resume(){
-    busy=false; awaitingCommand=true;
+    busy=false;
+    if(!engineOn){ setState('idle', true); return; }   // typed question, mic off: keep the answer up
+    awaitingCommand=true;
     setState('listening'); showHeard('listening for your reply…', true);
     startRecog();
     clearTimeout(followupTimer);
@@ -252,6 +273,13 @@
     setReply(reply);
     speakThenResume(reply);
   }
+
+  document.getElementById('ask').addEventListener('submit', (e)=>{
+    e.preventDefault();
+    const box=document.getElementById('question'), text=box.value.trim();
+    if(!text || busy) return;
+    box.value=''; handleCommand(text);
+  });
 
   function onResult(e){
     let interim='', finalText='';
