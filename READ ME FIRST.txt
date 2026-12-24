@@ -1,30 +1,28 @@
 ========================================================
-  MAHORAGA — your voice assistant (complete package)
+  MAHORAGA - quick setup for Windows
+  (README.md has the full story)
 ========================================================
 
-There are TWO ways to run it. Set up once (Steps A & B), then pick a mode.
+STEP A - Install everything (one time)
+  You need Python 3.11 or newer from python.org ("Add to PATH" ticked).
+  Open this folder, click the address bar, type  cmd , press Enter. Then:
 
---------------------------------------------------------
-STEP A — Install everything (one time)
---------------------------------------------------------
-Open this folder, click the address bar, type  cmd , press Enter. Then:
+      pip install -r requirements.txt
 
-    pip install -r requirements.txt
-
---------------------------------------------------------
-STEP B — Add your free Groq key (one time)
---------------------------------------------------------
-- Get a key at  https://console.groq.com  (API Keys -> Create -> copy).
-- Rename  .env.example  to  .env
-- Open .env and paste your key after  GROQ_API_KEY=   then save.
+STEP B - Add your free Groq key (one time)
+  - Get a key at  https://console.groq.com  (API Keys -> Create -> copy).
+  - Rename  .env.example  to  .env
+  - Open .env, paste your key after  GROQ_API_KEY=  and save.
 
 ========================================================
-MODE 1 — ALWAYS-ON VOICE  (recommended: no window, hands-free)
+MODE 1 - ALWAYS-ON VOICE  (no window, hands-free)
 ========================================================
-This runs silently in the background and answers when you call it.
-
-  Run it:        double-click  mahoraga_silent.vbs   (nothing visible appears)
-  Talk to it:    say  "Hey Jarvis, what's the weather in Windsor?"
+  First time:    run  python mahoraga_background.py  in the cmd window. It
+                 downloads the small speech model and shows what it hears.
+  After that:    double-click  mahoraga_silent.vbs   (nothing visible appears)
+  Talk to it:    say "Mahoraga", "Dabi" or "Doffy", wait for the beep, then ask:
+                 "What's the weather in Windsor?"
+  Interrupt it:  say "stop"
   Stop it:       Task Manager (Ctrl+Shift+Esc) -> find  pythonw.exe  -> End task
 
   Start automatically with Windows:
@@ -32,38 +30,15 @@ This runs silently in the background and answers when you call it.
     2. Press Win+R, type  shell:startup , Enter
     3. Move the shortcut into that folder
 
-  (To test/debug with a visible window instead, run:  python mahoraga_background.py )
-  NOTE: the wake phrase is "Hey Jarvis" (the free ready-made model). A custom
-  "Mahoraga" wake word can be trained later.
+  Prefer "Hey Jarvis"? Run  pip install openwakeword  and set
+  WAKE_MODE = "openwakeword" in config.py.
 
 ========================================================
-MODE 2 — VISUAL WHEEL  (optional: the animated Mahoraga wheel)
+MODE 2 - VISUAL WHEEL  (the animated Mahoraga wheel)
 ========================================================
   Run it:        double-click  start_mahoraga.bat
-  It opens MAHORAGA as a clean app window. Click "Activate", allow the mic,
-  then say "Mahoraga" + your question. Watch the wheel react.
-
---------------------------------------------------------
-WHAT IT CAN DO
---------------------------------------------------------
-- Answer questions, search the live web for current info
-- Open websites ("open YouTube")
-- Hold a short follow-up conversation
-(More actions like alarms and opening apps are coming next.)
+  Click "Activate", allow the mic, then say "Mahoraga" + your question,
+  or type it. Voice needs Chrome or Edge.
+  No key yet?    python demo_server.py  shows it with scripted answers.
 
 IMPORTANT: keep ALL these files together in ONE folder.
-
---------------------------------------------------------
-FILES
---------------------------------------------------------
-mahoraga_background.py  always-on voice listener (Mode 1)
-mahoraga_silent.vbs     runs Mode 1 hidden / on startup
-server.py               visual wheel server (Mode 2)
-mahoraga_wheel.html     the animated wheel UI (Mode 2)
-start_mahoraga.bat      launches Mode 2 as an app window
-brain.py                the LLM brain + tools + memory
-tools.py                web search, clock, open website
-stt.py / tts.py         speech-to-text / text-to-speech
-config.py               models, voice, personality (tweak here)
-main.py                 simple terminal-only version
-.env.example            put your key here (rename to .env)
