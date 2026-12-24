@@ -12,6 +12,7 @@ Reliability layers:
 """
 import json
 import re
+import threading
 
 import groq
 
@@ -23,9 +24,10 @@ from tools import TOOL_FUNCTIONS, TOOL_SCHEMAS
 log = get_logger("brain")
 
 # Tools that DO something (vs. fetch info): run once, confirm, never repeat.
-ACTION_TOOLS = {"open_website", "open_app", "play_youtube"}
+ACTION_TOOLS = {"open_website", "open_app", "play_youtube", "answer_screen_question"}
 
-_FUNC_RE = re.compile(r"<function=(\w+)>?\s*(\{.*?\})", re.DOTALL)
+_FUNC_RE = re.compile(r"<function=(\w+)[^{<]*(?=\{)")
+_FUNC_TAG_RE = re.compile(r"<function=.*?(</function>|$)", re.DOTALL)
 # "let me search", "I'll look that up", "searching for", "let me check", etc.
 _DEFER_RE = re.compile(
     r"\b(let me|i'?ll|i will|i'?m going to|gonna|going to|let's)\s+"
@@ -35,6 +37,36 @@ _DEFER_RE = re.compile(
 )
 
 
+def _parse_text_calls(text):
+    """Find tool calls the model wrote out as text. Returns [(name, args_json)]."""
+    decoder = json.JSONDecoder()
+    calls = []
+    for m in _FUNC_RE.finditer(text):
+        try:
+            args, _ = decoder.raw_decode(text, m.end())
+        except ValueError:
+            continue
+        calls.append((m.group(1), json.dumps(args)))
+    if not calls:
+        # some models emit the bare JSON instead: {"name": ..., "arguments": {...}}
+        try:
+            call = json.loads(text)
+            calls.append((call["name"], json.dumps(call.get("arguments") or {})))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return calls
+
+
+def _failed_generation(error):
+    """The model's raw output from a Groq 'tool_use_failed' error."""
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        details = body.get("error", body)
+        if isinstance(details, dict) and details.get("failed_generation"):
+            return details["failed_generation"]
+    return str(error)
+
+
 def _run_tool(name, raw_args):
     """Run one tool with a single retry. Returns (result_text, ok_bool)."""
     fn = TOOL_FUNCTIONS.get(name)
@@ -42,7 +74,7 @@ def _run_tool(name, raw_args):
         log.error("unknown tool requested: %s", name)
         return f"Unknown tool: {name}", False
     try:
-        args = json.loads(raw_args or "{}")
+        args = json.loads(raw_args or "{}") or {}   # some models send null
     except Exception as ex:
         log.error("bad arguments for %s: %s (%s)", name, raw_args, ex)
         return f"Tool error: could not read arguments ({ex})", False
@@ -62,10 +94,16 @@ class Brain:
     def __init__(self, groq_client):
         self.client = groq_client
         self.history = [{"role": "system", "content": config.SYSTEM_PROMPT}]
+        self._lock = threading.Lock()   # one question at a time (web requests overlap)
 
     def _trim(self):
         if len(self.history) > config.MAX_HISTORY_TURNS + 1:
-            self.history = [self.history[0]] + self.history[-config.MAX_HISTORY_TURNS:]
+            recent = self.history[-config.MAX_HISTORY_TURNS:]
+            # Start on a user message: a tool result cut off from the call it
+            # answers makes the API reject the whole conversation.
+            while recent and recent[0]["role"] != "user":
+                recent.pop(0)
+            self.history = [self.history[0]] + recent
 
     def _complete(self, with_tools):
         response, provider = providers.complete(
@@ -74,19 +112,19 @@ class Brain:
             print(f"   (answered by {provider} — {config.PRIMARY_PROVIDER} was unavailable)")
         return response
 
-    def _recover_from_text(self, text):
+    def _answer_from_text_calls(self, text):
+        """Run tool calls that arrived as text, then answer from the results."""
         parts = []
-        for name, raw in _FUNC_RE.findall(text):
-            result, _ok = _run_tool(name, raw)
+        for name, raw in _parse_text_calls(text):
+            result, ok = _run_tool(name, raw)
             print(f"   🔎 (recovered) {name}({raw})")
+            if ok and name in ACTION_TOOLS:
+                return self._finish(result)   # same rule as below: one action only
             parts.append(f"{name} -> {result}")
-        return "\n".join(parts)
-
-    def _answer_from_recovery(self, recovered):
-        if recovered:
+        if parts:
             self.history.append({
                 "role": "user",
-                "content": "Tool results for my last question (answer naturally using these, no XML):\n" + recovered,
+                "content": "Tool results for my last question (answer naturally using these, no XML):\n" + "\n".join(parts),
             })
         return self._finish(self._complete(with_tools=False).choices[0].message.content)
 
@@ -95,16 +133,26 @@ class Brain:
 
     def _finish(self, content):
         reply = (content or "").strip()
-        reply = _FUNC_RE.sub("", reply).strip()
+        reply = _FUNC_TAG_RE.sub("", reply).strip()
         if not reply:
             reply = "Sorry, I couldn't get that one — try asking again."
         self.history.append({"role": "assistant", "content": reply})
         return reply
 
     def think(self, user_text: str) -> str:
-        log.info("user: %s", user_text)
-        self.history.append({"role": "user", "content": user_text})
-        self._trim()
+        with self._lock:
+            log.info("user: %s", user_text)
+            self.history.append({"role": "user", "content": user_text})
+            self._trim()
+            try:
+                return self._think()
+            except Exception as e:
+                log.error("all providers failed: %s", e)
+                return self._finish(
+                    "I couldn't reach my brain just now — check the internet "
+                    "connection and try again in a moment.")
+
+    def _think(self) -> str:
         forced = False
 
         for _ in range(6):
@@ -113,19 +161,14 @@ class Brain:
             except groq.BadRequestError as e:
                 if "tool_use_failed" not in str(e):
                     raise
-                return self._answer_from_recovery(self._recover_from_text(str(e)))
-            except Exception as e:
-                log.error("all providers failed: %s", e)
-                return self._finish(
-                    "I couldn't reach my brain just now — check the internet "
-                    "connection and try again in a moment.")
+                return self._answer_from_text_calls(_failed_generation(e))
 
             msg = response.choices[0].message
             content = msg.content or ""
 
             if not msg.tool_calls:
                 if "<function=" in content:
-                    return self._answer_from_recovery(self._recover_from_text(content))
+                    return self._answer_from_text_calls(content)
                 # It announced a search instead of doing it -> force the real thing.
                 if self._is_deferral(content) and not forced:
                     forced = True
